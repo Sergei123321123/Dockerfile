@@ -1,0 +1,215 @@
+{
+  "name": "RAG Auto-PDF Sync + Keep Alive",
+  "nodes": [
+    {
+      "parameters": {},
+      "name": "Start",
+      "type": "n8n-nodes-base.start",
+      "typeVersion": 1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://cloud-api.yandex.net/v1/disk/resources?path=%2Fn8n-knowledge&limit=100",
+        "method": "GET",
+        "headers": {
+          "Authorization": "OAuth y0__xCogdm0CBjAnjogoumosBSm82yAm5h6NifaYFpFu8pPjNt9zA"
+        }
+      },
+      "name": "List Files on Yandex.Disk",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [450, 300]
+    },
+    {
+      "parameters": {
+        "keepOnlySet": true,
+        "options": {}
+      },
+      "name": "Filter PDFs Only",
+      "type": "n8n-nodes-base.filter",
+      "typeVersion": 1,
+      "position": [650, 300]
+    },
+    {
+      "parameters": {
+        "functionCode": "const fs = require('fs');\nconst path = require('path');\n\n// Маркируем все существующие записи как неактивные\nconst dbPath = path.join(__dirname, 'knowledge.json');\nlet db = [];\nif (fs.existsSync(dbPath)) {\n  db = JSON.parse(fs.readFileSync(dbPath, 'utf8'));\n}\n\nfor (let item of db) {\n  item.is_active = false;\n}\n\nfs.writeFileSync(dbPath, JSON.stringify(db, null, 2));\n\nreturn [];"
+      },
+      "name": "Reset All to Inactive",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [850, 300]
+    },
+    {
+      "parameters": {
+        "functionCode": "const axios = require('axios');\nconst items = [];\n\nfor (const file of $input.all()) {\n  const filename = file.json.name;\n  const fileId = file.json.id;\n  const downloadUrl = file.json._embedded?.items?.[0]?.public_url || '';\n\n  if (!downloadUrl || !filename.endsWith('.pdf')) continue;\n\n  // Скачиваем PDF\n  const response = await axios.get(downloadUrl, { responseType: 'arraybuffer' });\n\n  // Извлекаем текст через pdftotext (работает на Render.com)\n  const { exec } = require('child_process');\n  const fs = require('fs');\n  const path = require('path');\n\n  // Сохраняем PDF во временный файл\n  const pdfPath = path.join(__dirname, 'temp.pdf');\n  fs.writeFileSync(pdfPath, response.data);\n\n  // Вызываем pdftotext (уже установлен в Dockerfile)\n  const text = execSync(`pdftotext -layout \"${pdfPath}\" -`).toString().trim();\n\n  // Удаляем временный файл\n  fs.unlinkSync(pdfPath);\n\n  items.push({\n    json: {\n      id: fileId,\n      filename,\n      text,\n      embedding: [],\n      uploaded_at: new Date().toISOString(),\n      is_active: true\n    }\n  });\n}\n\nreturn items;"
+      },
+      "name": "Extract Text from PDFs",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [1050, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://cloud-api.yandex.net/v1/disk/resources/download?path=%2Fn8n-knowledge%2Fknowledge.json",
+        "method": "GET",
+        "headers": {
+          "Authorization": "OAuth y0__xCogdm0CBjAnjogoumosBSm82yAm5h6NifaYFpFu8pPjNt9zA"
+        }
+      },
+      "name": "Read Current Knowledge DB",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [1250, 300]
+    },
+    {
+      "parameters": {
+        "functionCode": "const current = $input.all()[0].json;\nconst newEntries = $input.all()[1].json;\n\n// Если текущая база — не массив, делаем её массивом\nif (!Array.isArray(current)) current = [];\n\n// Удаляем старые версии тех же файлов\nconst updated = current.filter(item => \n  !newEntries.some(newItem => newItem.filename === item.filename)\n);\n\n// Добавляем новые\nupdated.push(...newEntries);\n\nreturn [updated];"
+      },
+      "name": "Merge New Data with DB",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 1,
+      "position": [1450, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://cloud-api.yandex.net/v1/disk/resources/upload?path=%2Fn8n-knowledge%2Fknowledge.json",
+        "method": "PUT",
+        "headers": {
+          "Authorization": "OAuth y0__xCogdm0CBjAnjogoumosBSm82yAm5h6NifaYFpFu8pPjNt9zA",
+          "Content-Type": "application/json"
+        },
+        "body": "={{ $json[0] }}"
+      },
+      "name": "Save Updated Knowledge DB",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [1650, 300]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "name": "Keep Alive Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [1850, 300]
+    },
+    {
+      "parameters": {
+        "url": "https://your-n8n-app.onrender.com/webhook/keep-alive",
+        "method": "GET",
+        "headers": {}
+      },
+      "name": "Ping Self (Keep Alive)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 1,
+      "position": [2050, 300]
+    }
+  ],
+  "connections": {
+    "Start": {
+      "main": [
+        [
+          {
+            "node": "List Files on Yandex.Disk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List Files on Yandex.Disk": {
+      "main": [
+        [
+          {
+            "node": "Filter PDFs Only",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter PDFs Only": {
+      "main": [
+        [
+          {
+            "node": "Reset All to Inactive",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reset All to Inactive": {
+      "main": [
+        [
+          {
+            "node": "Extract Text from PDFs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Text from PDFs": {
+      "main": [
+        [
+          {
+            "node": "Read Current Knowledge DB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Current Knowledge DB": {
+      "main": [
+        [
+          {
+            "node": "Merge New Data with DB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge New Data with DB": {
+      "main": [
+        [
+          {
+            "node": "Save Updated Knowledge DB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Updated Knowledge DB": {
+      "main": [
+        [
+          {
+            "node": "Keep Alive Trigger",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keep Alive Trigger": {
+      "main": [
+        [
+          {
+            "node": "Ping Self (Keep Alive)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
